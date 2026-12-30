@@ -234,6 +234,9 @@ ARMJIT::~ARMJIT() noexcept
 {
     JitEnableWrite();
     ResetBlockCache();
+    // on macOS this applies to all JIT memory of the calling thread, which may go on
+    // to run other JIT code: for example, Qt uses regular expressions on the UI thread
+    JitEnableExecute();
 }
 
 void ARMJIT::Reset() noexcept
@@ -501,7 +504,11 @@ void ARMJIT::SetJITArgs(JITArgs args) noexcept
         || LiteralOptimizations != args.LiteralOptimizations
         || BranchOptimizations != args.BranchOptimizations
         || FastMemory != args.FastMemory)
+    {
+        JitEnableWrite();
         ResetBlockCache();
+        JitEnableExecute();
+    }
 
     MaxBlockSize = args.MaxBlockSize;
     LiteralOptimizations = args.LiteralOptimizations;

@@ -24,6 +24,7 @@
 #include <fstream>
 #include <filesystem>
 #include <regex>
+#include <Qt>
 #include "toml/toml.hpp"
 
 #include "Platform.h"
@@ -49,6 +50,18 @@ toml::value RootTable;
 DefaultList<int> DefaultInts =
 {
     {"Instance*.Keyboard", -1},
+    {"Instance*.Keyboard.A", Qt::Key_X},
+    {"Instance*.Keyboard.B", Qt::Key_Z},
+    {"Instance*.Keyboard.X", Qt::Key_S},
+    {"Instance*.Keyboard.Y", Qt::Key_A},
+    {"Instance*.Keyboard.L", Qt::Key_Q},
+    {"Instance*.Keyboard.R", Qt::Key_W},
+    {"Instance*.Keyboard.Start", Qt::Key_Return},
+    {"Instance*.Keyboard.Select", Qt::Key_Backspace},
+    {"Instance*.Keyboard.Up", Qt::Key_Up},
+    {"Instance*.Keyboard.Down", Qt::Key_Down},
+    {"Instance*.Keyboard.Left", Qt::Key_Left},
+    {"Instance*.Keyboard.Right", Qt::Key_Right},
     {"Instance*.Joystick", -1},
     {"Instance*.Window*.Width", 256},
     {"Instance*.Window*.Height", 384},

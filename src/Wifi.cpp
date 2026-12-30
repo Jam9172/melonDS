@@ -362,6 +362,15 @@ void Wifi::UpdatePowerOn()
 
         NDS.CancelEvent(Event_Wifi);
 
+        // powering off wifi ends any ongoing MP comm, even if no deauth frame was exchanged
+        // if we stayed synced to the host, wifi would keep waiting for its frames after being
+        // turned back on. if the host moved to another channel in the meantime (ie. when a
+        // download play game starts), those would be ignored and we would be stuck forever
+        IsMP = false;
+        IsMPClient = false;
+        NextSync = 0;
+        RXTimestamp = 0;
+
         Platform::MP_End(NDS.UserData);
     }
 }

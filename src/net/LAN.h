@@ -134,6 +134,7 @@ private:
     int LastHostID;
     ENetPeer* LastHostPeer;
     std::queue<ENetPacket*> RXQueue;
+    std::queue<ENetPacket*> MiscQueue;
 
     u32 FrameCount;
 
@@ -146,6 +147,7 @@ private:
     void ProcessHostEvent(ENetEvent& event);
     void ProcessClientEvent(ENetEvent& event);
     void ProcessEvent(ENetEvent& event);
+    void ClearMiscQueue();
     int GetMPTimeout();
     void ProcessLAN(int type);
 

@@ -80,6 +80,13 @@ const int kLANPort = 7064;
 // upper bound for the latency-adjusted receive timeout, in milliseconds
 const int kMaxMPTimeout = 250;
 
+// how long to wait for packets at once, in milliseconds
+// ENet only resends lost packets when it is called, not while it is waiting
+const int kMaxServiceWait = 4;
+
+// how many misc. frames can be set aside while waiting for MP replies
+const int kMaxMiscFrames = 64;
+
 // By default, ENet deliberately drops unreliable packets when a peer's latency goes up.
 // MP frames are sent unreliably, and losing them breaks the connection between the
 // emulated consoles, so turn this off. This also configures the remote side.
@@ -399,6 +406,8 @@ void LAN::EndSession()
         RXQueue.pop();
         enet_packet_destroy(packet);
     }
+
+    ClearMiscQueue();
 
     for (int i = 0; i < 16; i++)
     {
@@ -875,7 +884,8 @@ int LAN::GetMPTimeout()
         ENetPeer* peer = RemotePeers[i];
         if (!peer || !(ConnectedBitmask & (1 << i))) continue;
 
-        latency = std::max(latency, (int)(peer->roundTripTime + 2*peer->roundTripTimeVariance));
+        // leave enough time for a lost packet to be sent again
+        latency = std::max(latency, (int)(2*peer->roundTripTime + 4*peer->roundTripTimeVariance));
     }
 
     return std::max(RecvTimeout, std::min(latency + 10, kMaxMPTimeout));
@@ -927,9 +937,16 @@ void LAN::ProcessLAN(int type)
     time_last = (u32)Platform::GetMSCount();
 
     ENetEvent event;
-    while (enet_host_service(Host, &event, timeout) > 0)
+    for (;;)
     {
-        if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
+        int res = enet_host_service(Host, &event, std::min(timeout, kMaxServiceWait));
+        if (res < 0) return;
+        if (res == 0)
+        {
+            // nothing received yet: keep waiting if we have time left
+            if (timeout <= 0) return;
+        }
+        else if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
         {
             MPPacketHeader* header = (MPPacketHeader*)&event.packet->data[0];
 
@@ -1002,9 +1019,21 @@ void LAN::Process()
 }
 
 
+void LAN::ClearMiscQueue()
+{
+    while (!MiscQueue.empty())
+    {
+        enet_packet_destroy(MiscQueue.front());
+        MiscQueue.pop();
+    }
+}
+
+
 void LAN::Begin(int inst)
 {
     if (!Host) return;
+
+    ClearMiscQueue();
 
     ConnectedBitmask |= (1 << MyPlayer.ID);
     LastHostID = -1;
@@ -1031,9 +1060,10 @@ int LAN::SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp)
 {
     if (!Host) return 0;
 
-    // TODO make the reliable part optional?
-    //u32 flags = ENET_PACKET_FLAG_RELIABLE;
-    u32 flags = ENET_PACKET_FLAG_UNSEQUENCED;
+    // the emulated consoles run in lockstep and wait for each other's frames, and some of
+    // the frames are never sent again by the games. if one is lost or arrives out of order,
+    // it can break the connection, so let ENet resend and reorder them as needed
+    u32 flags = ENET_PACKET_FLAG_RELIABLE;
 
     ENetPacket* enetpacket = enet_packet_create(nullptr, sizeof(MPPacketHeader)+len, flags);
 
@@ -1060,11 +1090,22 @@ int LAN::RecvPacketGeneric(u8* packet, bool block, u64* timestamp)
 {
     if (!Host) return 0;
 
-    ProcessLAN(block ? 2 : 1);
-    if (RXQueue.empty()) return 0;
+    ENetPacket* enetpacket;
+    if (!block && !MiscQueue.empty())
+    {
+        // return the frames that came in while we were waiting for MP replies
+        enetpacket = MiscQueue.front();
+        MiscQueue.pop();
+    }
+    else
+    {
+        ProcessLAN(block ? 2 : 1);
+        if (RXQueue.empty()) return 0;
 
-    ENetPacket* enetpacket = RXQueue.front();
-    RXQueue.pop();
+        enetpacket = RXQueue.front();
+        RXQueue.pop();
+    }
+
     MPPacketHeader* header = (MPPacketHeader*)&enetpacket->data[0];
 
     u32 len = header->Length;
@@ -1148,6 +1189,18 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
         ENetPacket* enetpacket = RXQueue.front();
         RXQueue.pop();
         MPPacketHeader* header = (MPPacketHeader*)&enetpacket->data[0];
+
+        if (header->Type == 0)
+        {
+            // misc. frame: keep it for later, it may be important
+            // for example, if we lose a client's deauth frame, the host never knows it left
+            if (MiscQueue.size() < kMaxMiscFrames)
+                MiscQueue.push(enetpacket);
+            else
+                enet_packet_destroy(enetpacket);
+            continue;
+        }
+
         bool good = true;
         if ((header->Type & 0xFFFF) != 2)
             good = false;

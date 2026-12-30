@@ -1741,16 +1741,24 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
 
 void Wifi::MSTimer()
 {
+    bool beaconreload = false;
+
     if (IOPORT(W_USCompareCnt))
     {
         if ((USCounter & ~0x3FF) == USCompare)
         {
             BlockBeaconIRQ14 = false;
             SetIRQ14(0);
+
+            // this just reloaded BeaconCount1, so it should start counting from the next tick
+            // otherwise, the host's beacons are sent 1ms before they are due, and clients
+            // that calculate the next beacon time from them may miss it, and never get to
+            // send the frames they had queued for it (ie. deauth frames)
+            beaconreload = true;
         }
     }
 
-    if (IOPORT(W_BeaconCount1) != 0)
+    if (IOPORT(W_BeaconCount1) != 0 && !beaconreload)
     {
         IOPORT(W_BeaconCount1)--;
         if (IOPORT(W_BeaconCount1) == 0) SetIRQ14(1);

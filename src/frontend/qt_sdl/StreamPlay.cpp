@@ -128,6 +128,10 @@ StreamHostDialog::StreamHostDialog(MainWindow* parent) : QDialog(parent)
     layout->addWidget(buttons);
 
     connect(removeButton, &QPushButton::clicked, this, &StreamHostDialog::onRemove);
+    connect(playerList, &QTreeWidget::currentItemChanged, this, [=](QTreeWidgetItem* item)
+    {
+        removeButton->setEnabled(item && item->data(0, Qt::UserRole).toInt() >= 0);
+    });
     connect(stop, &QPushButton::clicked, this, &StreamHostDialog::onStop);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::hide);
     connect(&pollTimer, &QTimer::timeout, this, &StreamHostDialog::onPoll);
@@ -285,7 +289,8 @@ void StreamHostDialog::updateList()
     }
 
     for (int i = 0; i < 5; i++) playerList->resizeColumnToContents(i);
-    removeButton->setEnabled(playerList->topLevelItemCount() > 1);
+    auto item = playerList->currentItem();
+    removeButton->setEnabled(item && item->data(0, Qt::UserRole).toInt() >= 0);
 }
 
 

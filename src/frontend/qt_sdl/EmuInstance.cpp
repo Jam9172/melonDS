@@ -577,7 +577,7 @@ QString EmuInstance::verifyDSFirmware()
     f = Platform::OpenLocalFile(fwpath, FileMode::Read);
     if (!f) return "DS firmware was not found or could not be accessed. Check your emu settings.";
 
-    if (!Platform::CheckFileWritable(fwpath))
+    if (!Platform::CheckFileWritable(Platform::GetLocalFilePath(fwpath)))
         return "DS firmware is unable to be written to.\nPlease check file/folder write permissions.";
 
     len = FileLength(f);
@@ -609,7 +609,7 @@ QString EmuInstance::verifyDSiFirmware()
     f = Platform::OpenLocalFile(fwpath, FileMode::Read);
     if (!f) return "DSi firmware was not found or could not be accessed. Check your emu settings.";
 
-    if (!Platform::CheckFileWritable(fwpath))
+    if (!Platform::CheckFileWritable(Platform::GetLocalFilePath(fwpath)))
         return "DSi firmware is unable to be written to.\nPlease check file/folder write permissions.";
 
     len = FileLength(f);
@@ -637,7 +637,7 @@ QString EmuInstance::verifyDSiNAND(bool isoptional)
     if (!f && isoptional) return "";
     if (!f) return "DSi NAND was not found or could not be accessed. Check your emu settings.";
 
-    if (!Platform::CheckFileWritable(nandpath))
+    if (!Platform::CheckFileWritable(Platform::GetLocalFilePath(nandpath)))
         return "DSi NAND is unable to be written to.\nPlease check file/folder write permissions.";
 
     // TODO: some basic checks
@@ -696,13 +696,13 @@ std::string EmuInstance::getEffectiveFirmwareSavePath()
     {
         if (!globalCfg.GetBool("DSi.ExternalBIOSEnable"))
             return GetLocalFilePath(kWifiSettingsPath);
-        return globalCfg.GetString("DSi.FirmwarePath");
+        return GetLocalFilePath(globalCfg.GetString("DSi.FirmwarePath"));
     }
     else
     {
         if (!globalCfg.GetBool("Emu.ExternalBIOSEnable"))
             return GetLocalFilePath(kWifiSettingsPath);
-        return globalCfg.GetString("DS.FirmwarePath");
+        return GetLocalFilePath(globalCfg.GetString("DS.FirmwarePath"));
     }
 }
 
@@ -1439,9 +1439,9 @@ void EmuInstance::reset()
         if (globalCfg.GetBool(consoleType == 1 ? "DSi.ExternalBIOSEnable" : "Emu.ExternalBIOSEnable"))
         {
             if (consoleType == 1)
-                newsave = globalCfg.GetString("DSi.FirmwarePath") + instanceFileSuffix();
+                newsave = GetLocalFilePath(globalCfg.GetString("DSi.FirmwarePath") + instanceFileSuffix());
             else
-                newsave = globalCfg.GetString("DS.FirmwarePath") + instanceFileSuffix();
+                newsave = GetLocalFilePath(globalCfg.GetString("DS.FirmwarePath") + instanceFileSuffix());
         }
         else
         {

@@ -9,6 +9,7 @@ add_library(net-utils STATIC
     LAN.cpp
     Netplay.cpp
     MPInterface.cpp
+    Stream.cpp
 )
 
 target_include_directories(net-utils PUBLIC
@@ -33,3 +34,5 @@ else()
     fix_interface_includes(PkgConfig::ENet)
     target_link_libraries(net-utils PUBLIC PkgConfig::ENet)
 endif()
+
+target_link_libraries(net-utils PRIVATE PkgConfig::Zstd)

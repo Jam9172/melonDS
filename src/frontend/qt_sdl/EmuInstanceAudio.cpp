@@ -21,6 +21,7 @@
 #include "SPU.h"
 #include "Platform.h"
 #include "main.h"
+#include "StreamPlay.h"
 
 #include "mic_blow.h"
 
@@ -53,8 +54,15 @@ void EmuInstance::audioInit()
     whatIwant.samples = audioBufSize;
     whatIwant.callback = audioCallback;
     whatIwant.userdata = this;
-    audioDevice = SDL_OpenAudioDevice(NULL, 0, &whatIwant, &whatIget, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
-    if (!audioDevice)
+    audioDevice = 0;
+    if (!isStreamed())
+        audioDevice = SDL_OpenAudioDevice(NULL, 0, &whatIwant, &whatIget, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+    if (isStreamed())
+    {
+        // the sound goes to the guest instead
+        audioFreq = kStreamAudioRate;
+    }
+    else if (!audioDevice)
     {
         Platform::Log(Platform::LogLevel::Error, "Audio init failed: %s\n", SDL_GetError());
     }
@@ -195,6 +203,25 @@ void EmuInstance::audioCallback(void* data, Uint8* stream, int len)
         for (int i = num_in; i < len_in; i++)
             ((u32*)stream)[i] = ((u32*)stream)[last];
     }
+}
+
+
+void EmuInstance::streamFrame()
+{
+    // send the guest their screens and sound
+    s16 audio[4096];
+    int num = 0;
+    nds->SPU.SetOutputSkew(std::max(targetFPS / INTERNAL_FRAME_RATE, 0.5));
+    while (num < 2048)
+    {
+        int res = nds->SPU.ReadOutput(&audio[num * 2], std::min(512, 2048 - num));
+        if (res < 1) break;
+        num += res;
+    }
+
+    void *top, *bottom;
+    bool ok = nds->GPU.GetFramebuffers(&top, &bottom);
+    streamServer.PushFrame(streamSlot, ok ? (u32*)top : nullptr, ok ? (u32*)bottom : nullptr, audio, num, micStarted);
 }
 
 
@@ -343,7 +370,7 @@ void EmuInstance::setupMicInputData()
         micWavLength = 0;
     }
 
-    micInputType = globalCfg.GetInt("Mic.InputType");
+    micInputType = isStreamed() ? (int)micInputType_Silence : globalCfg.GetInt("Mic.InputType");
     micDeviceName = globalCfg.GetString("Mic.Device");
     micWavPath = globalCfg.GetString("Mic.WavPath");
 
@@ -373,6 +400,27 @@ void EmuInstance::setupMicInputData()
 
 int EmuInstance::micReadInput(s16* data, int maxlength)
 {
+    if (isStreamed())
+    {
+        // the guest only sends how loud they are, which is all that blowing
+        // into the mic needs, so play a blowing noise at that volume
+        const s16* blow = (const s16*)&mic_blow[0];
+        const u32 length = sizeof(mic_blow) / sizeof(s16);
+        static const int peak = [&]
+        {
+            int ret = 1;
+            for (u32 i = 0; i < length; i++) ret = std::max(ret, std::abs((int)blow[i]));
+            return ret;
+        }();
+
+        for (int i = 0; i < maxlength; i++)
+        {
+            data[i] = (s16)(blow[micBufferReadPos] * micLevel * 128 / peak);
+            if (++micBufferReadPos >= length) micBufferReadPos = 0;
+        }
+        return maxlength;
+    }
+
     int type = micInputType;
     if ((type == micInputType_External) && (micExtBufferCount == 0))
         return 0;

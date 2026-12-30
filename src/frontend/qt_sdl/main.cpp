@@ -115,7 +115,7 @@ void NetInit()
 }
 
 
-bool createEmuInstance()
+int createEmuInstance(int streamslot, const QString& streamname)
 {
     int id = -1;
     for (int i = 0; i < kMaxEmuInstances; i++)
@@ -128,12 +128,17 @@ bool createEmuInstance()
     }
 
     if (id == -1)
-        return false;
+        return -1;
 
-    auto inst = new EmuInstance(id);
+    auto inst = new EmuInstance(id, streamslot, streamname);
     emuInstances[id] = inst;
 
-    return true;
+    return id;
+}
+
+EmuInstance* getEmuInstance(int id)
+{
+    return emuInstances[id];
 }
 
 void deleteEmuInstance(int id)
@@ -223,6 +228,11 @@ void setMPInterface(MPInterfaceType type)
     // TODO: different settings per interface?
     MPInterface::Get().SetRecvTimeout(Config::GetGlobalTable().GetInt("MP.RecvTimeout"));
 
+    broadcastMPInterface();
+}
+
+void broadcastMPInterface()
+{
     // update UI appropriately
     // TODO: decide how to deal with multi-window when it becomes a thing
     for (int i = 0; i < kMaxEmuInstances; i++)
@@ -231,7 +241,7 @@ void setMPInterface(MPInterfaceType type)
         if (!inst) continue;
 
         MainWindow* win = inst->getMainWindow();
-        if (win) win->updateMPInterface(type);
+        if (win) win->updateMPInterface(MPInterface::GetType());
     }
 }
 

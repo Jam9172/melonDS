@@ -43,6 +43,7 @@
 #include <QDesktopServices>
 
 #include "main.h"
+#include "StreamPlay.h"
 #include "CheatsDialog.h"
 #include "DateTimeDialog.h"
 #include "EmuSettingsDialog.h"
@@ -424,6 +425,14 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 actLANStartClient = submenu->addAction("Join LAN game");
                 connect(actLANStartClient, &QAction::triggered, this, &MainWindow::onLANStartClient);
 
+                submenu->addSeparator();
+
+                actStreamHost = submenu->addAction("Host shared game");
+                connect(actStreamHost, &QAction::triggered, this, &MainWindow::onStreamHost);
+
+                actStreamJoin = submenu->addAction("Join shared game");
+                connect(actStreamJoin, &QAction::triggered, this, &MainWindow::onStreamJoin);
+
                 /*submenu->addSeparator();
 
                 actNPStartHost = submenu->addAction("NETPLAY HOST");
@@ -788,6 +797,13 @@ void MainWindow::closeEvent(QCloseEvent* event)
             saveEnabled(false);
     }
 
+    if (emuInstance && emuInstance->getInstanceID() == 0 && windowID == 0)
+    {
+        // these need our instance and window, so they have to go first
+        StreamHostDialog::stopHosting();
+        StreamWindow::closeCurrent();
+    }
+
     // explicitly close children windows, so the OpenGL contexts get closed properly
     auto childwins = findChildren<MainWindow *>(nullptr, Qt::FindDirectChildrenOnly);
     for (auto child : childwins)
@@ -814,8 +830,7 @@ void MainWindow::createScreenPanel()
     panel = nullptr;
     if (oldpanel) delete oldpanel;
 
-    hasOGL = globalCfg.GetBool("Screen.UseGL") ||
-            (globalCfg.GetInt("3D.Renderer") != renderer3D_Software);
+    hasOGL = emuInstance->usesOpenGL();
 
     if (hasOGL)
     {
@@ -1040,7 +1055,7 @@ void MainWindow::onAppStateChanged(Qt::ApplicationState state)
     if (state == Qt::ApplicationInactive)
     {
         emuInstance->keyReleaseAll();
-        if (pauseOnLostFocus && emuThread->emuIsRunning())
+        if (pauseOnLostFocus && emuThread->emuIsRunning() && !StreamHostDialog::isHosting())
             emuThread->emuPause();
     }
     else if (state == Qt::ApplicationActive)
@@ -1753,6 +1768,19 @@ void MainWindow::onLANStartClient()
     LANStartClientDialog::openDlg(this);
 }
 
+void MainWindow::onStreamHost()
+{
+    StreamHostDialog::open(this);
+}
+
+void MainWindow::onStreamJoin()
+{
+    // not open(): on macOS that shows a sheet, which is cut off when wider than our window
+    auto dlg = new StreamJoinDialog(this);
+    dlg->setModal(true);
+    dlg->show();
+}
+
 void MainWindow::onNPStartHost()
 {
     //Netplay::StartHost();
@@ -1777,7 +1805,11 @@ void MainWindow::updateMPInterface(MPInterfaceType type)
 
     // MP interface was changed, reflect it in the UI
 
-    bool enable = (type == MPInterface_Local);
+    bool hosting = StreamHostDialog::isHosting();
+    bool joined = StreamWindow::isOpen();
+    bool enable = (type == MPInterface_Local) && !hosting && !joined;
+    actStreamHost->setEnabled((enable || hosting) && emuInstance->getInstanceID() == 0);
+    actStreamJoin->setEnabled(enable && emuInstance->getInstanceID() == 0);
     actMPNewInstance->setEnabled(enable);
     actLANStartHost->setEnabled(enable);
     actLANStartClient->setEnabled(enable);

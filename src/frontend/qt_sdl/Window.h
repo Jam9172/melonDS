@@ -133,6 +133,8 @@ private slots:
     void onMPNewInstance();
     void onLANStartHost();
     void onLANStartClient();
+    void onStreamHost();
+    void onStreamJoin();
     void onNPStartHost();
     void onNPStartClient();
     void onNPTest();
@@ -257,6 +259,8 @@ public:
     QAction* actMPNewInstance;
     QAction* actLANStartHost;
     QAction* actLANStartClient;
+    QAction* actStreamHost;
+    QAction* actStreamJoin;
     QAction* actNPStartHost;
     QAction* actNPStartClient;
     QAction* actNPTest;

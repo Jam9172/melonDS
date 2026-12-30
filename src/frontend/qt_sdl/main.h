@@ -54,7 +54,10 @@ extern QString emuDirectory;
 
 extern QElapsedTimer sysTimer;
 
-bool createEmuInstance();
+// streamslot: guest whose console this is, or -1 for a regular instance
+// returns the instance ID, or -1 if there are too many instances
+int createEmuInstance(int streamslot = -1, const QString& streamname = "");
+EmuInstance* getEmuInstance(int id);
 void deleteEmuInstance(int id);
 void deleteAllEmuInstances(int first = 0);
 int numEmuInstances();
@@ -62,5 +65,7 @@ int numEmuInstances();
 void broadcastInstanceCommand(int cmd, QVariant& param, int sourceinst);
 
 void setMPInterface(melonDS::MPInterfaceType type);
+// have all windows update their multiplayer menus
+void broadcastMPInterface();
 
 #endif // MAIN_H

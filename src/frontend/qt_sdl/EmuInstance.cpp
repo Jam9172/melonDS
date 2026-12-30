@@ -47,6 +47,7 @@
 #include "DSi_I2C.h"
 #include "FreeBIOS.h"
 #include "main.h"
+#include "StreamPlay.h"
 
 #include "NDSCart/CartSD.h"
 
@@ -66,8 +67,10 @@ const string kWifiSettingsPath = "wfcsettings.bin";
 extern Net net;
 
 
-EmuInstance::EmuInstance(int inst) : deleting(false),
+EmuInstance::EmuInstance(int inst, int streamslot, const QString& streamname) : deleting(false),
     instanceID(inst),
+    streamSlot(streamslot),
+    streamName(streamname),
     globalCfg(Config::GetGlobalTable()),
     localCfg(Config::GetLocalTable(inst))
 {
@@ -92,7 +95,7 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
     cheatFile = nullptr;
     cheatsOn = localCfg.GetBool("EnableCheats");
 
-    doLimitFPS = globalCfg.GetBool("LimitFPS");
+    doLimitFPS = globalCfg.GetBool("LimitFPS") || isStreamed();
 
     double val = globalCfg.GetDouble("TargetFPS");
     if (val == 0.0)
@@ -137,6 +140,13 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
     mainWindow = nullptr;
     for (int i = 0; i < kMaxWindows; i++)
         windowList[i] = nullptr;
+
+    if (isStreamed())
+    {
+        // the window is on the guest's computer
+        emuThread->start();
+        return;
+    }
 
     if (inst == 0) topWindow = nullptr;
     createWindow();
@@ -374,6 +384,7 @@ void EmuInstance::emuStop(StopReason reason)
 
 bool EmuInstance::usesOpenGL()
 {
+    if (isStreamed()) return false;
     return globalCfg.GetBool("Screen.UseGL") ||
            (globalCfg.GetInt("3D.Renderer") != renderer3D_Software);
 }
@@ -1729,6 +1740,16 @@ void EmuInstance::customizeFirmware(Firmware& firmware, bool overridesettings) n
             currentData.MessageLength = messageLength;
             memcpy(currentData.Message, message.data(), messageLength * sizeof(char16_t));
         }
+    }
+
+    if (isStreamed() && !streamName.isEmpty())
+    {
+        // show the guest's name in the game
+        auto& userdata = firmware.GetEffectiveUserData();
+        size_t len = std::min((int)streamName.length(), 10);
+        memset(userdata.Nickname, 0, sizeof(userdata.Nickname));
+        memcpy(userdata.Nickname, streamName.utf16(), len * sizeof(char16_t));
+        userdata.NameLength = len;
     }
 
     MacAddress mac;

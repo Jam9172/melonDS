@@ -321,6 +321,8 @@ void EmuThread::run()
                 emuInstance->firmwareSave->CheckFlush();
 
             emuInstance->drawScreen();
+            if (emuInstance->isStreamed())
+                emuInstance->streamFrame();
 
 #ifdef MELONCAP
             MelonCap::Update();

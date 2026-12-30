@@ -23,6 +23,7 @@
 #include "SDL_gamecontroller.h"
 #include "SDL_sensor.h"
 #include "main.h"
+#include "StreamPlay.h"
 #include "Config.h"
 
 using namespace melonDS;
@@ -101,6 +102,15 @@ void EmuInstance::inputInit()
     hasAccelerometer = false;
     hasGyroscope = false;
     isRumbling = false;
+
+    if (isStreamed())
+    {
+        // buttons and touches come from the guest
+        joystickID = 0;
+        hotkeyPress = 0;
+        hotkeyRelease = 0;
+        return;
+    }
 
     inputLoadConfig();
 }
@@ -417,8 +427,60 @@ bool EmuInstance::joystickButtonDown(int val)
     return false;
 }
 
+u32 EmuInstance::joystickMask()
+{
+    u32 mask = 0xFFF;
+    SDL_LockMutex(joyMutex.get());
+    if (joystick)
+    {
+        SDL_JoystickUpdate();
+        for (int i = 0; i < 12; i++)
+            if (joystickButtonDown(joyMapping[i]))
+                mask &= ~(1 << i);
+    }
+    SDL_UnlockMutex(joyMutex.get());
+    return mask;
+}
+
+bool EmuInstance::joystickHotkeyDown(int id)
+{
+    SDL_LockMutex(joyMutex.get());
+    bool ret = joystick && joystickButtonDown(hkJoyMapping[id]);
+    SDL_UnlockMutex(joyMutex.get());
+    return ret;
+}
+
+u32 EmuInstance::keyToButtons(QKeyEvent* event)
+{
+    int key = getEventKeyVal(event);
+    if (event->modifiers() != Qt::KeypadModifier)
+        key &= ~event->modifiers();
+
+    u32 ret = 0;
+    for (int i = 0; i < 12; i++)
+        if (key == keyMapping[i])
+            ret |= (1 << i);
+    return ret;
+}
+
+bool EmuInstance::keyIsHotkey(QKeyEvent* event, int id)
+{
+    return getEventKeyVal(event) == hkKeyMapping[id];
+}
+
 void EmuInstance::inputProcess()
 {
+    if (isStreamed())
+    {
+        StreamInput input = streamServer.GetInput(streamSlot);
+        inputMask = input.Keys;
+        touchX = input.X;
+        touchY = input.Y;
+        isTouching = input.Touch;
+        micLevel = input.Mic;
+        return;
+    }
+
     SDL_LockMutex(joyMutex.get());
     SDL_JoystickUpdate();
 

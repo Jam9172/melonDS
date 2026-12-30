@@ -84,10 +84,14 @@ int getEventKeyVal(QKeyEvent* event);
 class EmuInstance
 {
 public:
-    EmuInstance(int inst);
+    EmuInstance(int inst, int streamslot = -1, const QString& streamname = "");
     ~EmuInstance();
 
     int getInstanceID() { return instanceID; }
+
+    // true if this console belongs to a guest of a shared game.
+    // It has no visible window, sound or input here: those are on the guest's computer.
+    bool isStreamed() { return streamSlot >= 0; }
     int getConsoleType() { return consoleType; }
     EmuThread* getEmuThread() { return emuThread; }
     melonDS::NDS* getNDS() { return nds; }
@@ -158,6 +162,10 @@ public:
     int getJoystickID() { return joystickID; }
     SDL_Joystick* getJoystick() { return joystick; }
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
+    melonDS::u32 joystickMask();
+    bool joystickHotkeyDown(int id);
+    melonDS::u32 keyToButtons(QKeyEvent* event);
+    bool keyIsHotkey(QKeyEvent* event, int id);
 
     void touchScreen(int x, int y);
     void releaseScreen();
@@ -252,6 +260,8 @@ private:
 
     void inputProcess();
 
+    void streamFrame();
+
     bool hotkeyDown(int id)     { return hotkeyMask    & (1<<id); }
     bool hotkeyPressed(int id)  { return hotkeyPress   & (1<<id); }
     bool hotkeyReleased(int id) { return hotkeyRelease & (1<<id); }
@@ -264,6 +274,8 @@ private:
     bool deleting;
 
     int instanceID;
+    int streamSlot;
+    QString streamName;
 
     EmuThread* emuThread;
 
@@ -349,6 +361,7 @@ private:
     int audioVolume;
     bool audioDSiVolumeSync;
     int micInputType;
+    int micLevel = 0; // streamed consoles only
     std::string micDeviceName;
     std::string micWavPath;
 

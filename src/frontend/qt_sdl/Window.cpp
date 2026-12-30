@@ -1977,6 +1977,7 @@ void MainWindow::onUpdateAudioSettings()
 
 void MainWindow::onAudioSettingsFinished(int res)
 {
+    if (!emuInstance) return; // melonDS is closing
     emuInstance->audioUpdateSettings();
 }
 

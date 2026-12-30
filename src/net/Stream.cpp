@@ -51,6 +51,15 @@ enum { Bye_Left = 0, Bye_Version, Bye_Full, Bye_Kicked };
 const u32 kHistory = 64;
 const u32 kMaxRefAge = 48;
 
+// an image counts as late when it takes this much longer to be confirmed than usual (ms)
+const u32 kLateSlow = 45;   // the connection is filling up: send fewer images
+const u32 kLateStuck = 120; // images aren't getting through: send one that ENet repeats until it does
+
+// guests up to build 4 stop receiving after losing 4MB of images (see ConfigureHost).
+// Before it gets that far, we only send them images that ENet repeats until they arrive
+const u32 kConnect_NoLossLimit = 1;
+const u32 kMaxLostBytes = 2 << 20;
+
 const int kMaxAudioBlock = 2048;
 
 u32 NowMS()
@@ -133,7 +142,9 @@ void ConfigurePeer(ENetPeer* peer)
 void ConfigureHost(ENetHost* host)
 {
     host->maximumPacketSize = 1 << 20;
-    host->maximumWaitingData = 4 << 20;
+    // ENet counts images that lost a packet towards this limit forever, even after discarding them.
+    // Once it is reached, everything we receive gets ignored, so there must not be a limit
+    host->maximumWaitingData = (size_t)-1;
     enet_socket_set_option(host->socket, ENET_SOCKOPT_RCVBUF, 2 << 20);
     enet_socket_set_option(host->socket, ENET_SOCKOPT_SNDBUF, 2 << 20);
 }
@@ -298,6 +309,17 @@ void StreamServer::EncoderFunc(int slot)
     ADPCM coder[2];
     u32 frame = 0;
 
+    // Images are split into many packets, and one lost packet loses the whole image. If we kept
+    // sending at full speed while nothing gets through, we would clog the connection for good, and
+    // the unfinished images would fill the guest's receive buffer until it stops accepting anything.
+    std::vector<u32> senttime(kHistory);
+    std::vector<u32> sentsize(kHistory);
+    u32 lostbytes = 0;
+    u32 lastacked = 0, repairframe = 0, repairtime = 0;
+    u32 usual[2] = {1000, 1000}, usualtime = NowMS(); // shortest confirmation time, of this and the last period
+    double rate = 1.0, credit = 0.0; // how many of the images we send
+    u32 ratetime = 0;
+
     for (;;)
     {
         bool hasimage, micwanted;
@@ -348,6 +370,67 @@ void StreamServer::EncoderFunc(int slot)
             inputtime = guest.PendingInputTime;
         }
 
+        u32 now = NowMS();
+        if (now - usualtime >= 10000)
+        {
+            usual[1] = usual[0];
+            usual[0] = 1000;
+            usualtime = now;
+        }
+        if (acked > lastacked && acked <= frame && (frame - acked) < kHistory)
+        {
+            u32 latency = now - senttime[acked % kHistory];
+            if (!guest.NoLossLimit)
+                for (u32 i = lastacked + 1; i < acked; i++) lostbytes += sentsize[i % kHistory];
+            // repeated images take longer, so they say nothing about the connection
+            if (acked != repairframe)
+            {
+                usual[0] = std::min(usual[0], latency);
+                if (latency > std::min(usual[0], usual[1]) + kLateSlow && (now - ratetime) >= 200)
+                {
+                    rate = std::max(rate * 0.85, 0.15);
+                    ratetime = now;
+                }
+            }
+            lastacked = acked;
+        }
+        if (rate < 1.0 && (now - ratetime) >= 1000)
+        {
+            rate = std::min(rate + 0.1, 1.0);
+            ratetime = now;
+        }
+
+        bool reliable = lostbytes > kMaxLostBytes;
+        bool repair = false;
+        if (repairframe && acked < repairframe)
+        {
+            // wait until the guest has it, anything else would only be in its way
+            if (now - repairtime < 5000) continue;
+            repair = true;
+        }
+        else if (acked == 0)
+            repair = true;
+        else if (acked < frame)
+        {
+            u32 next = acked + 1;
+            u32 late = std::min({usual[0], usual[1], 500u}) + kLateStuck;
+            if ((frame - acked) >= kMaxRefAge || (now - senttime[next % kHistory]) > late)
+            {
+                if (now - ratetime >= 200)
+                {
+                    rate = std::max(rate * 0.9, 0.15);
+                    ratetime = now;
+                }
+                // if ENet is repeating them already, just wait
+                if (reliable && (now - senttime[frame % kHistory]) < 5000) continue;
+                repair = true;
+            }
+        }
+
+        credit += rate;
+        if (!repair && credit < 0.999) continue;
+        credit = std::clamp(credit - 1.0, 0.0, 1.0);
+
         frame++;
         const StreamImage* ref = &history[acked % kHistory];
         if (acked == 0 || ref->ID != acked || (frame - acked) > kMaxRefAge)
@@ -361,7 +444,7 @@ void StreamServer::EncoderFunc(int slot)
             continue;
         }
 
-        Outgoing out {slot, Chan_Image, false, {}};
+        Outgoing out {slot, Chan_Image, repair || reliable, {}};
         out.Data.reserve(len + 16);
         Put8(out.Data, Msg_Image);
         Put32(out.Data, frame);
@@ -375,6 +458,13 @@ void StreamServer::EncoderFunc(int slot)
         StreamImage& slotimg = history[frame % kHistory];
         slotimg.ID = frame;
         std::swap(slotimg.Pixels, pixels);
+        senttime[frame % kHistory] = now;
+        sentsize[frame % kHistory] = (repair || reliable) ? 0 : (u32)len;
+        if (repair)
+        {
+            repairframe = frame;
+            repairtime = now;
+        }
     }
 
     ZSTD_freeCCtx(ctx);
@@ -422,6 +512,7 @@ void StreamServer::NetworkFunc()
             if (event.type == ENET_EVENT_TYPE_CONNECT)
             {
                 peer->data = nullptr;
+                peer->eventData = event.data;
                 ConfigurePeer(peer);
             }
             else if (event.type == ENET_EVENT_TYPE_DISCONNECT)
@@ -466,6 +557,7 @@ void StreamServer::NetworkFunc()
                     {
                         Guest& guest = Guests[slot];
                         guest.Peer = peer;
+                        guest.NoLossLimit = (peer->eventData & kConnect_NoLossLimit) != 0;
                         peer->data = (void*)(intptr_t)(slot + 1);
                         if (name.empty()) name = "Player " + std::to_string(slot + 2);
 
@@ -582,7 +674,7 @@ bool StreamClient::Connect(const std::string& address, const std::string& name, 
 
     addr.port = port;
     ConfigureHost(Host);
-    Peer = enet_host_connect(Host, &addr, Chan_Max, 0);
+    Peer = enet_host_connect(Host, &addr, Chan_Max, kConnect_NoLossLimit);
 
     Name = name;
     Input = StreamInput();

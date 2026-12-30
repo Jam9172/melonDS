@@ -108,6 +108,7 @@ private:
     struct Guest
     {
         _ENetPeer* Peer = nullptr;
+        bool NoLossLimit = false;
         bool Active = false;
         std::string Name;
 

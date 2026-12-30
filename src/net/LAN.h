@@ -23,6 +23,7 @@
 #include <vector>
 #include <map>
 #include <queue>
+#include <vector>
 
 #include <enet/enet.h>
 
@@ -130,13 +131,13 @@ private:
 
     u16 ConnectedBitmask;
 
-    int MPRecvTimeout;
     int LastHostID;
     ENetPeer* LastHostPeer;
     std::queue<ENetPacket*> RXQueue;
 
     u32 FrameCount;
 
+    std::vector<u32> GetBroadcastAddresses();
     void ProcessDiscovery();
 
     void HostUpdatePlayerList();
@@ -145,6 +146,7 @@ private:
     void ProcessHostEvent(ENetEvent& event);
     void ProcessClientEvent(ENetEvent& event);
     void ProcessEvent(ENetEvent& event);
+    int GetMPTimeout();
     void ProcessLAN(int type);
 
     int SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp);

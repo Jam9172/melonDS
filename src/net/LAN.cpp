@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 
 #ifdef __WIN32__
     #include <winsock2.h>
@@ -30,6 +31,8 @@
     #include <unistd.h>
     #include <netinet/in.h>
     #include <sys/select.h>
+    #include <ifaddrs.h>
+    #include <net/if.h>
     #include <sys/socket.h>
 
     #define socket_t    int
@@ -74,6 +77,18 @@ enum
 const int kDiscoveryPort = 7063;
 const int kLANPort = 7064;
 
+// upper bound for the latency-adjusted receive timeout, in milliseconds
+const int kMaxMPTimeout = 250;
+
+// By default, ENet deliberately drops unreliable packets when a peer's latency goes up.
+// MP frames are sent unreliably, and losing them breaks the connection between the
+// emulated consoles, so turn this off. This also configures the remote side.
+static void DisablePacketThrottle(ENetPeer* peer)
+{
+    enet_peer_throttle_configure(peer, ENET_PEER_PACKET_THROTTLE_INTERVAL,
+                                 ENET_PEER_PACKET_THROTTLE_SCALE, 0);
+}
+
 
 LAN::LAN() noexcept : Inited(false)
 {
@@ -95,7 +110,6 @@ LAN::LAN() noexcept : Inited(false)
 
     ConnectedBitmask = 0;
 
-    MPRecvTimeout = 25;
     LastHostID = -1;
     LastHostPeer = nullptr;
 
@@ -306,6 +320,7 @@ bool LAN::StartClient(const char* playername, const char* host)
         {
             if (conn == 0 && event.type == ENET_EVENT_TYPE_CONNECT)
             {
+                DisablePacketThrottle(event.peer);
                 conn = 1;
             }
             else if (conn == 1 && event.type == ENET_EVENT_TYPE_RECEIVE)
@@ -401,6 +416,58 @@ void LAN::EndSession()
 }
 
 
+// The limited broadcast address (255.255.255.255) typically only goes out through one
+// network interface. To also reach players on other interfaces (ie. a VPN adapter), get
+// the directed broadcast address of every interface.
+std::vector<u32> LAN::GetBroadcastAddresses()
+{
+    std::vector<u32> ret;
+    ret.push_back(htonl(INADDR_BROADCAST));
+
+    auto add = [&](u32 addr, u32 mask)
+    {
+        // skip unconfigured and point-to-point interfaces
+        if (!addr || !mask || ntohl(mask) >= 0xFFFFFFFE) return;
+
+        u32 bcast = addr | ~mask;
+        if (std::find(ret.begin(), ret.end(), bcast) == ret.end())
+            ret.push_back(bcast);
+    };
+
+#ifdef __WIN32__
+    INTERFACE_INFO info[64];
+    DWORD len = 0;
+    if (WSAIoctl(DiscoverySocket, SIO_GET_INTERFACE_LIST, nullptr, 0,
+                 info, sizeof(info), &len, nullptr, nullptr) == 0)
+    {
+        for (DWORD i = 0; i < len / sizeof(INTERFACE_INFO); i++)
+        {
+            if (!(info[i].iiFlags & IFF_UP)) continue;
+            if (info[i].iiFlags & IFF_LOOPBACK) continue;
+            add(info[i].iiAddress.AddressIn.sin_addr.s_addr,
+                info[i].iiNetmask.AddressIn.sin_addr.s_addr);
+        }
+    }
+#else
+    struct ifaddrs* list;
+    if (getifaddrs(&list) == 0)
+    {
+        for (struct ifaddrs* i = list; i; i = i->ifa_next)
+        {
+            if (!i->ifa_addr || !i->ifa_netmask) continue;
+            if (i->ifa_addr->sa_family != AF_INET) continue;
+            if (!(i->ifa_flags & IFF_UP)) continue;
+            if (i->ifa_flags & IFF_LOOPBACK) continue;
+            add(((sockaddr_in_t*)i->ifa_addr)->sin_addr.s_addr,
+                ((sockaddr_in_t*)i->ifa_netmask)->sin_addr.s_addr);
+        }
+        freeifaddrs(list);
+    }
+#endif
+
+    return ret;
+}
+
 void LAN::ProcessDiscovery()
 {
     if (DiscoverySocket == INVALID_SOCKET)
@@ -429,10 +496,13 @@ void LAN::ProcessDiscovery()
         sockaddr_in_t saddr;
         memset(&saddr, 0, sizeof(saddr));
         saddr.sin_family = AF_INET;
-        saddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
         saddr.sin_port = htons(kDiscoveryPort);
 
-        sendto(DiscoverySocket, (const char*)&beacon, sizeof(beacon), 0, (const sockaddr_t*)&saddr, sizeof(saddr));
+        for (u32 addr : GetBroadcastAddresses())
+        {
+            saddr.sin_addr.s_addr = addr;
+            sendto(DiscoverySocket, (const char*)&beacon, sizeof(beacon), 0, (const sockaddr_t*)&saddr, sizeof(saddr));
+        }
     }
     else
     {
@@ -522,6 +592,8 @@ void LAN::ProcessHostEvent(ENetEvent& event)
             }
 
             // client connected; assign player number
+
+            DisablePacketThrottle(event.peer);
 
             int id;
             for (id = 0; id < 16; id++)
@@ -792,6 +864,23 @@ void LAN::ProcessEvent(ENetEvent& event)
         ProcessClientEvent(event);
 }
 
+// Get how long to wait for a MP frame. The user setting is the minimum, but waiting for
+// less than the time a reply needs to travel back means never receiving any, so the
+// timeout is raised as needed to fit the measured latency.
+int LAN::GetMPTimeout()
+{
+    int latency = 0;
+    for (int i = 0; i < 16; i++)
+    {
+        ENetPeer* peer = RemotePeers[i];
+        if (!peer || !(ConnectedBitmask & (1 << i))) continue;
+
+        latency = std::max(latency, (int)(peer->roundTripTime + 2*peer->roundTripTimeVariance));
+    }
+
+    return std::max(RecvTimeout, std::min(latency + 10, kMaxMPTimeout));
+}
+
 // 0 = per-frame processing of events and eventual misc. frame
 // 1 = checking if a misc. frame has arrived
 // 2 = waiting for a MP frame
@@ -834,7 +923,7 @@ void LAN::ProcessLAN(int type)
         }
     }
 
-    int timeout = (type == 2) ? MPRecvTimeout : 0;
+    int timeout = (type == 2) ? GetMPTimeout() : 0;
     time_last = (u32)Platform::GetMSCount();
 
     ENetEvent event;
